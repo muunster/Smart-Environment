@@ -1,0 +1,99 @@
+# Smart Environment - lancement de tous les services : docker compose up -d --build
+# Les secrets (mots de passe) sont lus dans le fichier .env
+
+x-python-service: &python-service
+  build: .
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    MQTT_HOST: mosquitto   # dans Docker, on joint les services par leur nom
+    DB_HOST: postgres
+  depends_on:
+    - mosquitto
+    - postgres
+
+services:
+  # ---------- Communication ----------
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    restart: unless-stopped
+    environment:
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+    # Crée le fichier de mots de passe à partir du .env, puis démarre le broker
+    command: >
+      sh -c 'mosquitto_passwd -c -b /mosquitto/passwd "$$MQTT_USER" "$$MQTT_PASSWORD" &&
+             chown mosquitto:mosquitto /mosquitto/passwd && chmod 0700 /mosquitto/passwd &&
+             exec mosquitto -c /mosquitto/config/mosquitto.conf'
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto/config:/mosquitto/config
+      - mosquitto_data:/mosquitto/data
+
+  # ---------- Stockage ----------
+  postgres:
+    image: postgres:17
+    container_name: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"   # accessible uniquement depuis ce PC
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+
+  # ---------- Plateforme (règles) ----------
+  nodered:
+    image: nodered/node-red:latest
+    container_name: nodered
+    restart: unless-stopped
+    environment:
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      NODERED_USER: ${NODERED_USER}
+      NODERED_PASSWORD: ${NODERED_PASSWORD}
+    ports:
+      - "1880:1880"
+    volumes:
+      - nodered_data:/data
+      - ./nodered/settings.js:/data/settings.js:ro
+    depends_on:
+      - mosquitto
+
+  # ---------- Services Python ----------
+  actuators:
+    <<: *python-service
+    container_name: actuators
+    command: python actuators/ventilation.py
+
+  gateway:
+    <<: *python-service
+    container_name: gateway
+    command: python gateway/gateway.py
+
+  storage:
+    <<: *python-service
+    container_name: storage
+    command: python database/storage.py
+
+  simulator:
+    <<: *python-service
+    container_name: simulator
+    command: python sensors/simulator.py
+
+  api:
+    <<: *python-service
+    container_name: api
+    command: python api/server.py
+    ports:
+      - "8000:8000"
+
+volumes:
+  mosquitto_data:
+  postgres_data:
+  nodered_data:

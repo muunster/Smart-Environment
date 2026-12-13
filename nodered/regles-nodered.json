@@ -1,0 +1,174 @@
+[
+ {
+  "id": "tab_rules",
+  "type": "tab",
+  "label": "Smart Environment - Règles",
+  "disabled": false,
+  "info": ""
+ },
+ {
+  "id": "broker_mosquitto",
+  "type": "mqtt-broker",
+  "name": "Mosquitto",
+  "broker": "mosquitto",
+  "port": "1883",
+  "clientid": "nodered-platform",
+  "autoConnect": true,
+  "usetls": false,
+  "protocolVersion": "4",
+  "keepalive": "60",
+  "cleansession": true,
+  "autoUnsubscribe": true,
+  "birthTopic": "",
+  "birthQos": "0",
+  "birthPayload": "",
+  "birthMsg": {},
+  "closeTopic": "",
+  "closeQos": "0",
+  "closePayload": "",
+  "closeMsg": {},
+  "willTopic": "",
+  "willQos": "0",
+  "willPayload": "",
+  "willMsg": {},
+  "userProps": "",
+  "sessionExpiry": ""
+ },
+ {
+  "id": "in_data",
+  "type": "mqtt in",
+  "z": "tab_rules",
+  "name": "Mesures (passerelle)",
+  "topic": "smart/gateway/+/data",
+  "qos": "1",
+  "datatype": "json",
+  "broker": "broker_mosquitto",
+  "nl": false,
+  "rap": true,
+  "rh": 0,
+  "inputs": 0,
+  "x": 160,
+  "y": 120,
+  "wires": [
+   [
+    "fn_rules"
+   ]
+  ]
+ },
+ {
+  "id": "in_vent",
+  "type": "mqtt in",
+  "z": "tab_rules",
+  "name": "État ventilations (passerelle)",
+  "topic": "smart/gateway/+/ventilation/state",
+  "qos": "1",
+  "datatype": "json",
+  "broker": "broker_mosquitto",
+  "nl": false,
+  "rap": true,
+  "rh": 0,
+  "inputs": 0,
+  "x": 190,
+  "y": 280,
+  "wires": [
+   [
+    "fn_vent"
+   ]
+  ]
+ },
+ {
+  "id": "fn_vent",
+  "type": "function",
+  "z": "tab_rules",
+  "name": "Mémoriser état ventilation",
+  "func": "const s = msg.payload;\nif (!s || !s.room_id) {\n    node.warn('Etat de ventilation invalide');\n    return null;\n}\nflow.set('vent_' + s.room_id, { state: s.state, mode: s.mode });\nnode.status({ fill: s.state === 'ON' ? 'green' : 'grey', shape: 'dot', text: s.room_id + ' ' + s.state + ' (' + s.mode + ')' });\nreturn msg;",
+  "outputs": 1,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 470,
+  "y": 280,
+  "wires": [
+   [
+    "dbg_vent"
+   ]
+  ]
+ },
+ {
+  "id": "fn_rules",
+  "type": "function",
+  "z": "tab_rules",
+  "name": "Règles métier (état, alertes, régulation)",
+  "func": "const d = msg.payload;\nif (!d || !d.room_id || typeof d.co2 !== 'number') {\n    node.warn('Mesure invalide ignoree');\n    return null;\n}\nconst room = d.room_id;\nconst th = flow.get('thresholds') || {\n    co2: { attention: 1000, critique: 1500 },\n    temperature: { attention: 28, critique: 32 },\n    humidity: { attention: 70, critique: 85 }\n};\nconst VENT_OFF_CO2 = 800;\nconst ORDER = ['normal', 'attention', 'critique'];\n\nfunction level(value, t) {\n    if (value >= t.critique) return 'critique';\n    if (value >= t.attention) return 'attention';\n    return 'normal';\n}\n\n// 1. Etat de chaque grandeur, puis etat global de la salle (le pire)\nconst levels = {\n    co2: level(d.co2, th.co2),\n    temperature: level(d.temperature, th.temperature),\n    humidity: level(d.humidity, th.humidity)\n};\nlet state = 'normal';\nfor (const k in levels) {\n    if (ORDER.indexOf(levels[k]) > ORDER.indexOf(state)) state = levels[k];\n}\n\nconst now = new Date().toISOString();\nconst out = [];\nlet alert = null;\n\n// 2. Alerte quand l'etat de la salle change\nconst prev = flow.get('state_' + room) || 'normal';\nif (state !== prev) {\n    alert = {\n        room_id: room,\n        timestamp: now,\n        previous_state: prev,\n        state: state,\n        levels: levels,\n        values: { temperature: d.temperature, humidity: d.humidity, co2: d.co2 },\n        message: room + ' : ' + prev + ' -> ' + state\n    };\n    out.push({ topic: 'smart/platform/alerts', payload: alert });\n}\nflow.set('state_' + room, state);\n\n// 3. Regulation automatique (uniquement en mode auto), avec hysteresis\nconst vent = flow.get('vent_' + room) || { state: 'OFF', mode: 'auto' };\nlet command = null;\nif (vent.mode === 'auto') {\n    if (vent.state !== 'ON' && d.co2_avg >= th.co2.attention) command = 'ON';\n    else if (vent.state === 'ON' && d.co2_avg < VENT_OFF_CO2) command = 'OFF';\n}\nconst last = flow.get('lastcmd_' + room);\nif (command && !(last && last.command === command && Date.now() - last.t < 15000)) {\n    flow.set('lastcmd_' + room, { command: command, t: Date.now() });\n    out.push({\n        topic: 'smart/platform/' + room + '/ventilation/cmd',\n        payload: {\n            room_id: room,\n            timestamp: now,\n            command: command,\n            mode: 'auto',\n            source: 'nodered-rules',\n            reason: 'co2_avg=' + d.co2_avg\n        }\n    });\n}\n\n// 4. Etat courant de la salle (retained)\nout.push({\n    topic: 'smart/platform/' + room + '/status',\n    retain: true,\n    payload: {\n        room_id: room,\n        timestamp: now,\n        state: state,\n        levels: levels,\n        temperature: d.temperature,\n        humidity: d.humidity,\n        co2: d.co2,\n        co2_avg: d.co2_avg,\n        ventilation: vent.state,\n        ventilation_mode: vent.mode\n    }\n});\n\nnode.status({ fill: state === 'normal' ? 'green' : (state === 'attention' ? 'yellow' : 'red'), shape: 'dot', text: room + ' ' + state });\nreturn [out, alert ? { payload: alert } : null];",
+  "outputs": 2,
+  "timeout": 0,
+  "noerr": 0,
+  "initialize": "",
+  "finalize": "",
+  "libs": [],
+  "x": 480,
+  "y": 120,
+  "wires": [
+   [
+    "out_mqtt"
+   ],
+   [
+    "dbg_alerts"
+   ]
+  ]
+ },
+ {
+  "id": "out_mqtt",
+  "type": "mqtt out",
+  "z": "tab_rules",
+  "name": "Publier (commandes, alertes, états)",
+  "topic": "",
+  "qos": "1",
+  "retain": "",
+  "respTopic": "",
+  "contentType": "",
+  "userProps": "",
+  "correl": "",
+  "expiry": "",
+  "broker": "broker_mosquitto",
+  "x": 820,
+  "y": 100,
+  "wires": []
+ },
+ {
+  "id": "dbg_alerts",
+  "type": "debug",
+  "z": "tab_rules",
+  "name": "ALERTES",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "targetType": "msg",
+  "statusVal": "",
+  "statusType": "auto",
+  "x": 780,
+  "y": 160,
+  "wires": []
+ },
+ {
+  "id": "dbg_vent",
+  "type": "debug",
+  "z": "tab_rules",
+  "name": "État ventilations",
+  "active": true,
+  "tosidebar": true,
+  "console": false,
+  "tostatus": false,
+  "complete": "payload",
+  "targetType": "msg",
+  "statusVal": "",
+  "statusType": "auto",
+  "x": 740,
+  "y": 280,
+  "wires": []
+ }
+]

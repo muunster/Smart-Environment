@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Environment - Supervision</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #f3f5f8; --card: #ffffff; --text: #1f2933; --muted: #6b7785; --border: #e1e5eb;
+    --normal: #16a34a; --attention: #d97706; --critique: #dc2626; --inconnu: #94a3b8;
+    --primary: #2563eb;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--text); }
+  header { background: #0f172a; color: #fff; padding: 14px 24px; display: flex;
+           align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  header h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  header .info { font-size: 13px; color: #cbd5e1; }
+  header .info.error { color: #fca5a5; }
+  main { max-width: 1300px; margin: 0 auto; padding: 20px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  .grid { display: grid; gap: 16px; }
+  .rooms { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .charts { grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); margin-top: 16px; }
+  .logs { grid-template-columns: repeat(auto-fit, minmax(480px, 1fr)); margin-top: 16px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .card.state-normal { border-top: 5px solid var(--normal); }
+  .card.state-attention { border-top: 5px solid var(--attention); }
+  .card.state-critique { border-top: 5px solid var(--critique); }
+  .card.state-inconnu { border-top: 5px solid var(--inconnu); }
+  .room-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .room-name { font-weight: 600; font-size: 16px; }
+  .room-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .badge { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+           color: #fff; text-transform: uppercase; white-space: nowrap; }
+  .badge.normal { background: var(--normal); } .badge.attention { background: var(--attention); }
+  .badge.critique { background: var(--critique); } .badge.inconnu { background: var(--inconnu); }
+  .values { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0; }
+  .value { background: var(--bg); border-radius: 8px; padding: 8px; text-align: center; }
+  .value .label { font-size: 11px; color: var(--muted); }
+  .value .num { font-size: 20px; font-weight: 600; margin-top: 2px; }
+  .value .unit { font-size: 12px; font-weight: 400; color: var(--muted); }
+  .value.lvl-attention .num { color: var(--attention); }
+  .value.lvl-critique .num { color: var(--critique); }
+  .vent { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+          border-top: 1px solid var(--border); padding-top: 12px; flex-wrap: wrap; }
+  .vent-state { font-size: 14px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px;
+         background: var(--inconnu); vertical-align: middle; }
+  .dot.on { background: var(--normal); box-shadow: 0 0 6px var(--normal); }
+  .dot.off { background: #9ca3af; }
+  .mode { font-size: 12px; color: var(--muted); margin-left: 4px; }
+  .buttons { display: flex; gap: 6px; }
+  button { border: 1px solid var(--border); background: #fff; border-radius: 6px; padding: 6px 10px;
+           font-size: 13px; cursor: pointer; }
+  button:hover { background: var(--bg); }
+  button.on { border-color: var(--normal); color: var(--normal); }
+  button.off { border-color: #6b7280; color: #374151; }
+  button.auto { border-color: var(--primary); color: var(--primary); }
+  button:disabled { opacity: .5; cursor: wait; }
+  .chart-head { display: flex; justify-content: space-between; align-items: center; }
+  select { padding: 4px 6px; border-radius: 6px; border: 1px solid var(--border); }
+  .chart-box { position: relative; height: 260px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 500; }
+  .tag { padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; }
+  .tag.alert { background: #fef3c7; color: #92400e; } .tag.error { background: #fee2e2; color: #991b1b; }
+  .tag.ON { background: #dcfce7; color: #166534; } .tag.OFF { background: #f1f5f9; color: #334155; }
+  .empty { color: var(--muted); font-style: italic; }
+  .table-wrap { max-height: 320px; overflow-y: auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Smart Environment — Supervision des salles</h1>
+  <div class="info" id="info">Chargement…</div>
+</header>
+
+<main>
+  <section class="grid rooms" id="rooms"></section>
+
+  <section class="grid charts">
+    <div class="card">
+      <div class="chart-head">
+        <h2>Historique du CO₂ (ppm)</h2>
+        <select id="period">
+          <option value="15">15 min</option>
+          <option value="30" selected>30 min</option>
+          <option value="60">1 h</option>
+          <option value="360">6 h</option>
+        </select>
+      </div>
+      <div class="chart-box"><canvas id="chartCo2"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>Historique de la température (°C)</h2>
+      <div class="chart-box"><canvas id="chartTemp"></canvas></div>
+    </div>
+  </section>
+
+  <section class="grid logs">
+    <div class="card">
+      <h2>Alertes et erreurs</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Heure</th><th>Type</th><th>Salle</th><th>Message</th></tr></thead>
+          <tbody id="events"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Commandes envoyées</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Heure</th><th>Salle</th><th>Commande</th><th>Mode</th><th>Origine</th></tr></thead>
+          <tbody id="commands"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const COLORS = { ROOM_A: '#2563eb', ROOM_B: '#16a34a', ROOM_C: '#9333ea' };
+const NAMES = { ROOM_A: 'Salle de cours', ROOM_B: 'Laboratoire', ROOM_C: 'Bureau administratif' };
+const charts = {};
+
+function esc(text) {
+  return String(text ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function fmtTime(iso) {
+  return iso ? new Date(iso).toLocaleTimeString('fr-FR') : '–';
+}
+function fmtNum(v, digits) {
+  return (v === null || v === undefined) ? '–' : Number(v).toFixed(digits);
+}
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+  return data;
+}
+function setInfo(text, isError) {
+  const el = document.getElementById('info');
+  el.textContent = text;
+  el.className = 'info' + (isError ? ' error' : '');
+}
+
+// ---------- Cartes des salles ----------
+function renderRooms(rooms) {
+  const html = rooms.map(r => {
+    const state = r.state || 'inconnu';
+    const lv = r.levels || {};
+    const ventOn = r.ventilation === 'ON';
+    const dotClass = r.ventilation === 'ON' ? 'on' : (r.ventilation === 'OFF' ? 'off' : '');
+    return `
+      <div class="card state-${esc(state)}">
+        <div class="room-head">
+          <div>
+            <div class="room-name">${esc(r.name || NAMES[r.room_id] || r.room_id)}</div>
+            <div class="room-meta">${esc(r.room_id)} · ${esc(r.occupation ?? '–')} pers. · exposition ${esc(r.exposition ?? '–')}</div>
+          </div>
+          <span class="badge ${esc(state)}">${esc(state)}</span>
+        </div>
+        <div class="values">
+          <div class="value lvl-${esc(lv.temperature || '')}"><div class="label">Température</div>
+            <div class="num">${fmtNum(r.temperature, 1)}<span class="unit"> °C</span></div></div>
+          <div class="value lvl-${esc(lv.humidity || '')}"><div class="label">Humidité</div>
+            <div class="num">${fmtNum(r.humidity, 0)}<span class="unit"> %</span></div></div>
+          <div class="value lvl-${esc(lv.co2 || '')}"><div class="label">CO₂</div>
+            <div class="num">${fmtNum(r.co2, 0)}<span class="unit"> ppm</span></div></div>
+        </div>
+        <div class="vent">
+          <div class="vent-state"><span class="dot ${dotClass}"></span>Ventilation
+            <strong>${esc(r.ventilation)}</strong><span class="mode">(${esc(r.ventilation_mode)})</span></div>
+          <div class="buttons">
+            <button class="on" onclick="sendCommand('${r.room_id}','ON', this)" ${ventOn && r.ventilation_mode === 'manual' ? 'disabled' : ''}>Allumer</button>
+            <button class="off" onclick="sendCommand('${r.room_id}','OFF', this)">Éteindre</button>
+            <button class="auto" onclick="sendCommand('${r.room_id}','AUTO', this)" ${r.ventilation_mode === 'auto' ? 'disabled' : ''}>Auto</button>
+          </div>
+        </div>
+        <div class="room-meta" style="margin-top:8px">Dernière mesure : ${fmtTime(r.ts)}</div>
+      </div>`;
+  }).join('');
+  document.getElementById('rooms').innerHTML = html;
+}
+
+async function sendCommand(roomId, action, button) {
+  button.disabled = true;
+  try {
+    await api('/api/command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ room_id: roomId, action: action })
+    });
+    setTimeout(refreshFast, 700);  // laisse le temps à l'actionneur de renvoyer son état
+  } catch (err) {
+    alert('Commande non envoyée : ' + err.message);
+    button.disabled = false;
+  }
+}
+
+// ---------- Graphiques ----------
+function makeChart(canvasId) {
+  return new Chart(document.getElementById(canvasId), {
+    type: 'line',
+    data: { datasets: [] },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      parsing: false, normalized: true,
+      interaction: { mode: 'nearest', intersect: false },
+      elements: { point: { radius: 0 }, line: { borderWidth: 2, tension: 0.2 } },
+      scales: {
+        x: { type: 'linear',
+             ticks: { maxTicksLimit: 8,
+                      callback: v => new Date(v).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) } },
+        y: { beginAtZero: false }
+      },
+      plugins: {
+        legend: { labels: { boxWidth: 12 } },
+        tooltip: { callbacks: { title: items => items.length ? new Date(items[0].parsed.x).toLocaleTimeString('fr-FR') : '' } }
+      }
+    }
+  });
+}
+
+function updateChart(chart, rows, field, thresholds) {
+  const datasets = Object.keys(COLORS).map(roomId => ({
+    label: NAMES[roomId],
+    borderColor: COLORS[roomId], backgroundColor: COLORS[roomId],
+    data: rows.filter(r => r.room_id === roomId && r[field] !== null)
+              .map(r => ({ x: Date.parse(r.ts), y: Number(r[field]) }))
+  }));
+  // Lignes horizontales des seuils (attention / critique)
+  const xs = rows.map(r => Date.parse(r.ts));
+  if (xs.length && thresholds) {
+    const xMin = Math.min(...xs), xMax = Math.max(...xs);
+    thresholds.forEach(t => datasets.push({
+      label: t.label, borderColor: t.color, backgroundColor: t.color,
+      borderDash: [6, 4], borderWidth: 1, pointRadius: 0,
+      data: [{ x: xMin, y: t.value }, { x: xMax, y: t.value }]
+    }));
+  }
+  chart.data.datasets = datasets;
+  // L'axe du temps s'ajuste aux données affichées
+  chart.options.scales.x.min = xs.length ? Math.min(...xs) : undefined;
+  chart.options.scales.x.max = xs.length ? Math.max(...xs) : undefined;
+  chart.update('none');
+}
+
+// ---------- Tableaux ----------
+function renderEvents(events) {
+  const body = document.getElementById('events');
+  if (!events.length) { body.innerHTML = '<tr><td colspan="4" class="empty">Aucun événement</td></tr>'; return; }
+  body.innerHTML = events.map(e => `
+    <tr><td>${fmtTime(e.ts)}</td>
+        <td><span class="tag ${esc(e.type)}">${e.type === 'alert' ? 'Alerte' : 'Erreur'}</span></td>
+        <td>${esc(e.room_id || '–')}</td><td>${esc(e.message)}</td></tr>`).join('');
+}
+function renderCommands(commands) {
+  const body = document.getElementById('commands');
+  if (!commands.length) { body.innerHTML = '<tr><td colspan="5" class="empty">Aucune commande</td></tr>'; return; }
+  body.innerHTML = commands.map(c => `
+    <tr><td>${fmtTime(c.ts)}</td><td>${esc(c.room_id)}</td>
+        <td><span class="tag ${esc(c.command)}">${esc(c.command)}</span></td>
+        <td>${esc(c.mode)}</td><td>${esc(c.source)}</td></tr>`).join('');
+}
+
+// ---------- Rafraîchissement ----------
+async function refreshFast() {
+  try {
+    const [rooms, events, commands] = await Promise.all([
+      api('/api/status'), api('/api/events?limit=20'), api('/api/commands?limit=15')
+    ]);
+    renderRooms(rooms);
+    renderEvents(events);
+    renderCommands(commands);
+    setInfo('Mis à jour à ' + new Date().toLocaleTimeString('fr-FR'), false);
+  } catch (err) {
+    setInfo('Erreur de mise à jour : ' + err.message + ' (nouvel essai dans 5 s)', true);
+  }
+}
+
+async function refreshHistory() {
+  try {
+    const minutes = document.getElementById('period').value;
+    const rows = await api('/api/history?minutes=' + minutes);
+    updateChart(charts.co2, rows, 'co2', [
+      { label: 'Seuil attention (1000)', value: 1000, color: '#d97706' },
+      { label: 'Seuil critique (1500)', value: 1500, color: '#dc2626' }
+    ]);
+    updateChart(charts.temp, rows, 'temperature', [
+      { label: 'Seuil attention (28)', value: 28, color: '#d97706' },
+      { label: 'Seuil critique (32)', value: 32, color: '#dc2626' }
+    ]);
+  } catch (err) {
+    setInfo('Historique indisponible : ' + err.message, true);
+  }
+}
+
+charts.co2 = makeChart('chartCo2');
+charts.temp = makeChart('chartTemp');
+document.getElementById('period').addEventListener('change', refreshHistory);
+
+refreshFast();
+refreshHistory();
+setInterval(refreshFast, 5000);
+setInterval(refreshHistory, 15000);
+</script>
+</body>
+</html>
