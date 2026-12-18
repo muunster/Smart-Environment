@@ -2,7 +2,6 @@
 
 ## 1. Présentation du projet
 
-**Smart Environment** est une plateforme IoT de surveillance et de régulation environnementale développée dans le cadre du module **Cloud Computing et Internet des Objets (IoT)** — S5, Informatique Appliquée.
 
 Le projet consiste à concevoir une infrastructure IoT capable de surveiller les conditions environnementales de plusieurs salles à travers des capteurs virtuels, de traiter les données collectées et de commander automatiquement des actionneurs de régulation.
 
